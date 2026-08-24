@@ -75,8 +75,8 @@ let targets: [Target] =
             // download if anyone runs `swift build` without FILUM_CRYPTO_LOCAL=1
             // before the first release is cut; that's expected.
             url:
-                "https://github.com/CorvidSoft/filum-crypto/releases/download/v0.5.1/FilumCryptoFFI.xcframework.zip",
-            checksum: "41ed08bfafe51c760465b3ce2d3834cc943c1f67263f5783a0e280a828d6029f"
+                "https://github.com/CorvidSoft/filum-crypto/releases/download/v0.5.0/FilumCryptoFFI.xcframework.zip",
+            checksum: "3e19d3ed70f30b2f12699eb12ecd58961044864451856082fda9b25dbad5f224"
         ),
         .target(
             name: "FilumCrypto",
