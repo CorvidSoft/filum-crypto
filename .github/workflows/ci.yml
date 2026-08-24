@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  swift-tests:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build native Rust dylib + regenerate bindings
+        run: ./scripts/build.sh debug
+
+      - name: Verify committed bindings are up to date
+        run: |
+          if ! git diff --exit-code \
+                  Sources/FilumCrypto/FilumCrypto.swift \
+                  Sources/FilumCrypto/filum_cryptoFFI.h \
+                  Sources/FilumCrypto/filum_cryptoFFI.modulemap; then
+              echo "::error::Committed Swift bindings are stale." >&2
+              echo "Run ./scripts/build.sh and commit the regenerated files." >&2
+              exit 1
+          fi
+
+      - name: Swift test (local-link mode)
+        env:
+          FILUM_CRYPTO_LOCAL: "1"
+        run: swift test

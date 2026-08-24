@@ -1,0 +1,208 @@
+#![allow(clippy::large_const_arrays)]
+
+use filum_crypto::{
+    recovery, DeviceSignature as CoreDeviceSignature, EncryptedField as CoreEncryptedField,
+    FilumCryptoError as CoreError, Vault as CoreVault,
+};
+use zeroize::Zeroizing;
+
+#[derive(Debug, thiserror::Error)]
+pub enum FilumCryptoError {
+    #[error("AEAD operation failed")]
+    Aead,
+    #[error("invalid recovery phrase")]
+    InvalidPhrase,
+    #[error("invalid context identifier")]
+    InvalidContext,
+    #[error("invalid key length")]
+    InvalidKeyLength,
+    #[error("invalid signature")]
+    InvalidSignature,
+    #[error("randomness source unavailable")]
+    Randomness,
+    #[error("I/O error")]
+    Io,
+}
+
+impl From<CoreError> for FilumCryptoError {
+    fn from(e: CoreError) -> Self {
+        match e {
+            CoreError::Aead => Self::Aead,
+            CoreError::InvalidPhrase => Self::InvalidPhrase,
+            CoreError::InvalidContext => Self::InvalidContext,
+            CoreError::InvalidKeyLength => Self::InvalidKeyLength,
+            CoreError::InvalidSignature => Self::InvalidSignature,
+            CoreError::Randomness => Self::Randomness,
+            CoreError::Io => Self::Io,
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, FilumCryptoError>;
+
+#[derive(Debug, Clone)]
+pub struct EncryptedField {
+    pub ciphertext: Vec<u8>,
+    pub iv: Vec<u8>,
+}
+
+impl From<CoreEncryptedField> for EncryptedField {
+    fn from(f: CoreEncryptedField) -> Self {
+        Self {
+            ciphertext: f.ciphertext,
+            iv: f.iv.to_vec(),
+        }
+    }
+}
+
+impl TryFrom<EncryptedField> for CoreEncryptedField {
+    type Error = FilumCryptoError;
+    fn try_from(f: EncryptedField) -> Result<Self> {
+        let iv: [u8; 12] =
+            f.iv.try_into()
+                .map_err(|_| FilumCryptoError::InvalidKeyLength)?;
+        Ok(CoreEncryptedField {
+            ciphertext: f.ciphertext,
+            iv,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct DeviceSignature {
+    pub bytes: Vec<u8>,
+}
+
+impl From<CoreDeviceSignature> for DeviceSignature {
+    fn from(s: CoreDeviceSignature) -> Self {
+        Self {
+            bytes: s.bytes.to_vec(),
+        }
+    }
+}
+
+pub struct Vault {
+    inner: CoreVault,
+}
+
+uniffi::include_scaffolding!("filum_crypto");
+
+fn vec_to_secret_array(bytes: Vec<u8>) -> Result<Zeroizing<[u8; 32]>> {
+    let bytes = Zeroizing::new(bytes);
+    if bytes.len() != 32 {
+        return Err(FilumCryptoError::InvalidKeyLength);
+    }
+    let mut array = Zeroizing::new([0u8; 32]);
+    array.copy_from_slice(&bytes);
+    Ok(array)
+}
+
+fn generate_master_secret() -> Result<Vec<u8>> {
+    let secret = recovery::generate_master_secret().map_err(FilumCryptoError::from)?;
+
+    let secret = Zeroizing::new(secret);
+    Ok(secret.to_vec())
+}
+
+fn secret_to_phrase(secret: Vec<u8>) -> Result<String> {
+    let array = vec_to_secret_array(secret)?;
+    recovery::secret_to_phrase(&array).map_err(Into::into)
+}
+
+fn phrase_to_secret(phrase: String) -> Result<Vec<u8>> {
+    let phrase = Zeroizing::new(phrase);
+    let secret = recovery::phrase_to_secret(&phrase).map_err(FilumCryptoError::from)?;
+    let secret = Zeroizing::new(secret);
+    Ok(secret.to_vec())
+}
+
+fn verify_signature(public_key: Vec<u8>, nonce: Vec<u8>, signature: Vec<u8>) -> Result<()> {
+    let pk: [u8; 32] = public_key
+        .try_into()
+        .map_err(|_| FilumCryptoError::InvalidKeyLength)?;
+    let sig: [u8; 64] = signature
+        .try_into()
+        .map_err(|_| FilumCryptoError::InvalidKeyLength)?;
+    filum_crypto::verify_signature(&pk, &nonce, &sig).map_err(Into::into)
+}
+
+impl Vault {
+    pub fn open(master_secret: Vec<u8>) -> Result<Self> {
+        let array = vec_to_secret_array(master_secret)?;
+        let core = CoreVault::open(&array).map_err(FilumCryptoError::from)?;
+        Ok(Self { inner: core })
+    }
+
+    pub fn from_recovery_phrase(phrase: String) -> Result<Self> {
+        let phrase = Zeroizing::new(phrase);
+        let core = CoreVault::from_recovery_phrase(&phrase).map_err(FilumCryptoError::from)?;
+        Ok(Self { inner: core })
+    }
+
+    pub fn encrypt_blob(&self, plaintext: Vec<u8>, blob_id: String) -> Result<Vec<u8>> {
+        self.inner
+            .encrypt_blob(&plaintext, &blob_id)
+            .map_err(Into::into)
+    }
+
+    pub fn decrypt_blob(&self, framed: Vec<u8>, blob_id: String) -> Result<Vec<u8>> {
+        self.inner
+            .decrypt_blob(&framed, &blob_id)
+            .map_err(Into::into)
+    }
+
+    pub fn encrypt_file_to_blob(
+        &self,
+        in_path: String,
+        out_path: String,
+        blob_id: String,
+    ) -> Result<()> {
+        self.inner
+            .encrypt_file_to_blob(&in_path, &out_path, &blob_id)
+            .map_err(Into::into)
+    }
+
+    pub fn decrypt_blob_to_file(
+        &self,
+        in_path: String,
+        out_path: String,
+        blob_id: String,
+    ) -> Result<()> {
+        self.inner
+            .decrypt_blob_to_file(&in_path, &out_path, &blob_id)
+            .map_err(Into::into)
+    }
+
+    pub fn encrypt_metadata_field(
+        &self,
+        plaintext: Vec<u8>,
+        record_id: String,
+        field_name: String,
+    ) -> Result<EncryptedField> {
+        let core_field = self
+            .inner
+            .encrypt_metadata_field(&plaintext, &record_id, &field_name)
+            .map_err(FilumCryptoError::from)?;
+        Ok(core_field.into())
+    }
+
+    pub fn decrypt_metadata_field(
+        &self,
+        field: EncryptedField,
+        record_id: String,
+        field_name: String,
+    ) -> Result<Vec<u8>> {
+        let core_field: CoreEncryptedField = field.try_into()?;
+        self.inner
+            .decrypt_metadata_field(&core_field, &record_id, &field_name)
+            .map_err(FilumCryptoError::from)
+    }
+
+    pub fn sign_challenge(&self, nonce: Vec<u8>) -> DeviceSignature {
+        self.inner.sign_challenge(&nonce).into()
+    }
+
+    pub fn device_public_key(&self) -> Vec<u8> {
+        self.inner.device_public_key().to_vec()
+    }
+}
